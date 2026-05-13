@@ -6,18 +6,25 @@ relevant standards doc. Copy-paste is the intended workflow.
 
 ## Languages
 
-| Language | Doc | Covers |
-|----------|-----|--------|
-| Go | [go.md](go.md) | CLIs, daemons, HTTP services. Cobra, slog, pgx, SQLite, go-chi. Full `.golangci.yml`, `Makefile`, and GitHub Actions templates. |
+| Language | Doc | Status | Covers |
+|----------|-----|--------|--------|
+| Go | [go.md](go.md) | ready | CLIs, daemons, HTTP services. Cobra, slog, pgx, SQLite, go-chi. Full `.golangci.yml`, `Makefile`, and GitHub Actions templates. |
+| TypeScript / Node | [node/](node/) | scaffolding | TypeScript-first projects on Node 22+. Foundation files ready; topic files harden against real projects. |
+| Python | [python/](python/) | scaffolding | Python 3.12+ projects (FastAPI / asyncio / Pydantic). Foundation files in progress; topic files harden against real projects. |
 
 More to be added as they prove themselves in real projects.
 
 ## Process
 
+- [language-standards.md](language-standards.md) — the shape every
+  language standards doc in this repo takes. Foundation sections,
+  topic-file conventions, style rules, status lifecycle. **Read this
+  before writing a new language doc** so the new one slots in without
+  reinventing structure.
 - [testing-standards.md](testing-standards.md) — how each language doc
-  in this repo is stress-tested (scaffold + adversarial review +
-  regression verification) before being promoted to "the standard."
-  Run this on any new language doc before publishing.
+  is stress-tested (scaffold + adversarial review + regression
+  verification) before being promoted to "the standard." Run this on
+  any new language doc before publishing.
 
 ## How to use
 
@@ -25,7 +32,8 @@ More to be added as they prove themselves in real projects.
    end of the relevant language doc.
 2. Reviewing an existing project? Diff it section-by-section against
    the doc and open issues for gaps.
-3. Adding a new language doc? Apply the process in
+3. Adding a new language doc? Read [language-standards.md](language-standards.md)
+   first for the shape, then write, then run
    [testing-standards.md](testing-standards.md) before merging.
 4. Disagree with something? Open a PR — these are living documents.
 
