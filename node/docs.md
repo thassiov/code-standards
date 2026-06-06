@@ -157,8 +157,10 @@ Rules:
 
 - TypeScript projects that are **published as libraries** — generate
   reference docs via TypeDoc into `docs/api/`. CI publishes to GH Pages.
-- TypeScript projects that are **applications** — don't bother with
-  TypeDoc. The README + ADRs + inline TSDoc are enough.
+- TypeScript projects that are **applications** — run TypeDoc when the
+  output feeds a shared docs site or developer-reference surface.
+  The generator is only useful if TSDoc coverage (per §2) is high.
+  If it isn't, fix the documentation first.
 - HTTP APIs — generate OpenAPI from code (NestJS does this natively;
   for raw Fastify, use `@fastify/swagger`). Commit the generated YAML
   to `docs/api/openapi.yaml` so consumers can diff it.
