@@ -66,14 +66,16 @@ Rules:
 
 - `go.mod` module path: match the actual import prefix. For GitHub-hosted
   personal code, `github.com/<user>/<project>`.
-- **Go version: 1.25.x.** The `go` directive in `go.mod` and
+- **Go version: 1.27.x.** The `go` directive in `go.mod` and
   `GO_VERSION` in CI must match. If `go mod init` writes a newer version
-  (because your local toolchain is newer), edit `go.mod` back to `go 1.25`.
+  (because your local toolchain is newer), edit `go.mod` back to `go 1.27`.
 - Core dependency set (don't re-evaluate per project):
   - `github.com/spf13/cobra` — CLI framework
   - `log/slog` (stdlib) — structured logging
   - `github.com/jackc/pgx/v5` — PostgreSQL client
   - `modernc.org/sqlite` — pure-Go SQLite (no CGO)
+  - `github.com/pressly/goose/v3` — SQL migrations (see §7.3)
+  - `github.com/google/uuid` — UUIDs, including `NewV7()` for sortable ids
   - `github.com/go-chi/chi/v5` — HTTP router
 - Run `go mod tidy` on every PR. CI checks (non-mutating — see §12).
 - Don't vendor. Don't set `GOFLAGS` globally.
@@ -533,6 +535,62 @@ Driver name gotcha: `modernc.org/sqlite` registers as `"sqlite"`, not
 `"sqlite3"` (which is mattn's CGO driver). `sql.Open("sqlite3", ...)`
 with only the modernc import fails with "unknown driver".
 
+### 7.3 Migrations (goose)
+
+Use [goose](https://github.com/pressly/goose) with SQL files embedded in
+the binary. It works with `database/sql` (including the pure-Go SQLite
+driver) and with pgx, and its `Provider` API takes an `fs.FS`.
+
+```
+internal/store/migrations/
+├── sqlite/0001_init.sql
+└── postgres/0001_init.sql      # only if the project uses both engines
+```
+
+Each file starts with the goose marker. Migrations are forward-only
+unless you have a reason to write `-- +goose Down`:
+
+```sql
+-- +goose Up
+
+CREATE TABLE thing (...);
+```
+
+```go
+//go:embed migrations/sqlite/*.sql
+var migrationFiles embed.FS
+
+// Migrate applies every pending migration and returns the names it applied.
+func Migrate(ctx context.Context, db *sql.DB) ([]string, error) {
+    files, err := fs.Sub(migrationFiles, "migrations/sqlite")
+    if err != nil {
+        return nil, fmt.Errorf("opening embedded migrations: %w", err)
+    }
+    provider, err := goose.NewProvider(goose.DialectSQLite3, db, files)
+    if err != nil {
+        return nil, fmt.Errorf("creating migration provider: %w", err)
+    }
+    results, err := provider.Up(ctx)
+    if err != nil {
+        return nil, fmt.Errorf("applying migrations: %w", err)
+    }
+    names := make([]string, 0, len(results))
+    for _, r := range results {
+        names = append(names, strings.TrimSuffix(r.Source.Path, ".sql"))
+    }
+    return names, nil
+}
+```
+
+Rules:
+- One file per change, numbered (`0001_`, `0002_`). Never edit a migration
+  that has been applied anywhere; add a new one.
+- Each migration runs in its own transaction.
+- If two engines are supported, add a test that both directories hold
+  the same file names, so the schemas cannot drift.
+- Test the schema by migrating a temp database and loading a seed
+  fixture, not by reading the SQL.
+
 ---
 
 ## 8. HTTP servers
@@ -692,175 +750,151 @@ handler's goroutine. If the handler does expensive work, check
 
 ## 11. Linting — full `.golangci.yml`
 
-Copy this verbatim into `.golangci.yml` at repo root. **Pin
-golangci-lint v1.64.x** in CI to match — v2 has a different schema
-and this config won't load there.
+Copy this verbatim into `.golangci.yml` at repo root. It targets
+**golangci-lint v2** (`version: "2"` schema). Don't pin v1: it can't
+read export data from Go 1.26+ toolchains, so it fails on every
+package. Install through `make tools` so the binary is built with your
+local Go.
 
 ```yaml
+version: "2"
 run:
-  timeout: 5m
   tests: true
-
 linters:
   enable:
-    # Bugs & correctness
-    - govet
-    - staticcheck       # also covers simple/stylecheck/unused checks
-    - gosec
     - bodyclose
-    - sqlclosecheck
-    - rowserrcheck
+    - copyloopvar
+    - dupl
+    - errname
+    - errorlint
+    - exhaustive
+    - funlen
+    - gocognit
+    - gocritic
+    - gocyclo
+    - godot
+    - gosec
+    - misspell
+    - nestif
     - nilerr
     - noctx
-    - copyloopvar
-
-    # Error handling
-    - errcheck
-    - errorlint
-    - errname
-    - wrapcheck
-
-    # Complexity
-    - gocyclo
-    - gocognit
-    - funlen
-    - nestif
-
-    # Duplication
-    - dupl
-
-    # Style & formatting
-    - gofmt
-    - goimports
+    - prealloc
     - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - tparallel
     - unconvert
     - unparam
-    - misspell
-    - godot
-    - exhaustive
-
-    # Performance
-    - prealloc
-    - gocritic
-
-    # Dead code & unused
-    - unused
-    - ineffassign
-
-    # Testing
-    - tparallel
-
-linters-settings:
-  gocyclo:
-    min-complexity: 15
-  gocognit:
-    min-complexity: 15
-  funlen:
-    lines: 80
-    statements: 50
-  nestif:
-    min-complexity: 4
-  dupl:
-    threshold: 100
-  exhaustive:
-    default-signifies-exhaustive: true
-  gosec:
-    severity: medium
-    confidence: medium
-  errcheck:
-    check-type-assertions: true
-    check-blank: false
-  errorlint:
-    errorf: true
-    asserts: true
-    comparison: true
-  wrapcheck:
-    ignoreSigs:
-      - .Errorf(
-      - errors.New(
-      - errors.Unwrap(
-      - .Wrap(
-      - .Wrapf(
-      - .WithMessage(
-      - .WithStack(
-  revive:
+    - wrapcheck
+  settings:
+    dupl:
+      threshold: 100
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    funlen:
+      lines: 80
+      statements: 50
+    gocognit:
+      min-complexity: 15
+    gocritic:
+      disabled-checks:
+        - hugeParam
+        - ifElseChain
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+    gocyclo:
+      min-complexity: 15
+    gosec:
+      severity: medium
+      confidence: medium
+    misspell:
+      locale: US
+    nestif:
+      min-complexity: 4
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: exported
+        - name: if-return
+        - name: increment-decrement
+        - name: var-naming
+        - name: var-declaration
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: indent-error-flow
+        - name: errorf
+        - name: empty-block
+        - name: superfluous-else
+        - name: unused-parameter
+        - name: unreachable-code
+        - name: redefines-builtin-id
+    wrapcheck:
+      ignore-sigs:
+        - .Errorf(
+        - errors.New(
+        - errors.Unwrap(
+        - .Wrap(
+        - .Wrapf(
+        - .WithMessage(
+        - .WithStack(
+  exclusions:
+    generated: lax
     rules:
-      - name: blank-imports
-      - name: context-as-argument
-      - name: context-keys-type
-      - name: dot-imports
-      - name: error-return
-      - name: error-strings
-      - name: error-naming
-      - name: exported
-      - name: if-return
-      - name: increment-decrement
-      - name: var-naming
-      - name: var-declaration
-      - name: package-comments
-      - name: range
-      - name: receiver-naming
-      - name: time-naming
-      - name: unexported-return
-      - name: indent-error-flow
-      - name: errorf
-      - name: empty-block
-      - name: superfluous-else
-      - name: unused-parameter
-      - name: unreachable-code
-      - name: redefines-builtin-id
-  gocritic:
-    enabled-tags:
-      - diagnostic
-      - style
-      - performance
-    disabled-checks:
-      - hugeParam
-      - ifElseChain
-  misspell:
-    locale: US
-
+      - linters:
+          - dupl
+          - errcheck
+          - funlen
+          - gocognit
+          - gocyclo
+          - unparam
+        path: _test\.go
+      - linters:
+          - dupl
+          - gocognit
+          - gocyclo
+          - wrapcheck
+        path: ^cmd/
+      - linters:
+          - funlen
+        path: ^cmd/.*/main\.go
+      - linters:
+          - gosec
+        text: G304
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
 issues:
-  exclude-use-default: false
   max-issues-per-linter: 0
   max-same-issues: 0
-
-  exclude-rules:
-    # Test files — relax complexity, length, duplication, error checks
-    - path: _test\.go
-      linters:
-        - funlen
-        - gocyclo
-        - gocognit
-        - errcheck
-        - dupl
-        - unparam
-
-    # Command-registration code is inherently long and has duplication
-    # across sibling newXxxCmd factories. Anchor regex with ^.
-    - path: ^cmd/
-      linters:
-        - wrapcheck
-        - gocognit
-        - gocyclo
-        - dupl
-
-    # main.go itself is long by nature (command registration)
-    - path: ^cmd/.*/main\.go
-      linters:
-        - funlen
-
-    # Long-running state machines have inherent complexity.
-    # Add paths for YOUR daemon/sync dirs as they emerge. Example:
-    # - path: ^internal/(sync|extract)/
-    #   linters:
-    #     - gocognit
-    #     - nestif
-
-    # File paths from env/config are expected — gosec G304 noise.
-    - linters:
-        - gosec
-      text: "G304"
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
 ```
 
 Notes on the rule set:
@@ -1001,11 +1035,13 @@ lint:
 	golangci-lint run ./...
 
 security:
-	@if ! command -v gosec >/dev/null 2>&1; then \
-		printf '$(RED)gosec not installed. Run make tools.$(NC)\n'; exit 1; \
+	@if ! command -v gosec >/dev/null 2>&1 || ! command -v govulncheck >/dev/null 2>&1; then \
+		printf '$(RED)gosec or govulncheck not installed. Run make tools.$(NC)\n'; exit 1; \
 	fi
 	@printf '$(GREEN)Running gosec...$(NC)\n'
 	gosec -quiet ./...
+	@printf '$(GREEN)Running govulncheck...$(NC)\n'
+	govulncheck ./...
 
 coverage:
 	@printf '$(GREEN)Running tests with coverage...$(NC)\n'
@@ -1089,8 +1125,9 @@ watch:
 tools:
 	@printf '$(GREEN)Installing development tools...$(NC)\n'
 	go install golang.org/x/tools/cmd/goimports@latest
-	go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 	go install github.com/securego/gosec/v2/cmd/gosec@latest
+	go install golang.org/x/vuln/cmd/govulncheck@latest
 
 help:
 	@echo "Available targets:"
@@ -1113,7 +1150,7 @@ help:
 	@echo "  dev                 Build and run"
 	@echo "  watch               Rebuild on change (requires entr)"
 	@echo "  clean               Remove build artifacts"
-	@echo "  tools               Install dev tools (goimports, golangci-lint@v1.64.8, gosec)"
+	@echo "  tools               Install dev tools (goimports, golangci-lint v2, gosec, govulncheck)"
 	@echo "  help                Show this help"
 ```
 
@@ -1145,16 +1182,16 @@ on:
     branches: [main]
 
 env:
-  GO_VERSION: '1.25'
-  GOLANGCI_LINT_VERSION: 'v1.64.8'
+  GO_VERSION: '1.27'
+  GOLANGCI_LINT_VERSION: 'v2.16.0'
 
 jobs:
   fmt:
     name: Format check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -1167,8 +1204,8 @@ jobs:
     name: Tidy check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -1179,8 +1216,8 @@ jobs:
     name: Vet
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -1190,13 +1227,13 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v4
+        uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: --timeout=5m
@@ -1205,21 +1242,23 @@ jobs:
     name: Security
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-      - name: Install gosec
-        run: go install github.com/securego/gosec/v2/cmd/gosec@latest
+      - name: Install gosec and govulncheck
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          go install golang.org/x/vuln/cmd/govulncheck@latest
       - run: make security
 
   test:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -1229,8 +1268,8 @@ jobs:
     name: Coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -1240,7 +1279,7 @@ jobs:
       # private repos. Skipped when no token is set.
       - name: Upload coverage to Codecov
         if: ${{ secrets.CODECOV_TOKEN != '' }}
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@v7
         with:
           files: ./coverage.out
           fail_ci_if_error: false
@@ -1253,8 +1292,8 @@ jobs:
       matrix:
         goarch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -1270,7 +1309,7 @@ jobs:
           mkdir -p dist
           go build -ldflags "-X main.Version=${{ github.sha }} -X main.BuildTime=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
             -o dist/<binary-name>-linux-${{ matrix.goarch }} ./cmd/<binary-name>
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: <binary-name>-linux-${{ matrix.goarch }}
           path: dist/<binary-name>-linux-${{ matrix.goarch }}
@@ -1288,7 +1327,7 @@ on:
       - 'v*'
 
 env:
-  GO_VERSION: '1.25'
+  GO_VERSION: '1.27'
 
 permissions:
   contents: write
@@ -1298,8 +1337,8 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -1313,10 +1352,10 @@ jobs:
       matrix:
         goarch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -1330,7 +1369,7 @@ jobs:
           go build -ldflags "-X main.Version=${{ github.ref_name }} -X main.BuildTime=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
             -o dist/<binary-name>-linux-${{ matrix.goarch }} ./cmd/<binary-name>
       - name: Upload binaries to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
@@ -1427,6 +1466,26 @@ dependency and the notify calls, then flip the unit type.
   flakes nondeterministically. Either isolate state per test or don't
   parallelize that test.
 
+- **golangci-lint v1 fails on every package under Go 1.26+.** It
+  reports `export data version 4 is greater than maximum supported
+  version 2`. Rebuilding v1 with the new Go does not help. Use v2 and
+  the v2 config in §11.
+- **A stale dev tool built with an older Go breaks against a newer
+  one.** `govulncheck` and `golangci-lint` both load packages with the
+  Go that built them. After a Go upgrade, run `make tools`.
+- **`make tidy-check` diffs against git.** It fails while `go.mod` or
+  `go.sum` changes are uncommitted. Commit the dependency change, then
+  run `make ci`.
+- **`go get -u` can raise the `go` directive** to the newest any
+  dependency needs. Check `go.mod` afterwards. Probing old versions of a
+  dependency with `go get pkg@old` leaves it pinned; run `go get -u
+  ./...` at the end.
+- **`noctx` flags `db.Ping()`.** Use `PingContext`, and pass a context
+  into `Open`.
+- **`sqlite3` ignores stdin when given a command argument.** In a test
+  script, pipe `(echo "PRAGMA foreign_keys=ON;"; cat seed.sql) | sqlite3
+  db`, or the seed silently does not load.
+
 ---
 
 ## 16. Checklist for a new project
@@ -1436,7 +1495,7 @@ Work through in order. Each step has a template earlier in this doc.
 - [ ] `mkdir <project> && cd <project>`
 - [ ] `git init -b main`
 - [ ] `go mod init github.com/<user>/<project>`
-- [ ] Open `go.mod` and confirm/edit the `go` directive to `go 1.25`
+- [ ] Open `go.mod` and confirm/edit the `go` directive to `go 1.27`
       (matches `GO_VERSION` in CI)
 - [ ] `mkdir -p cmd/<binary-name> internal/config .github/workflows`
 - [ ] `cmd/<binary-name>/main.go` from §3 skeleton (optionally with
@@ -1475,7 +1534,7 @@ Work through in order. Each step has a template earlier in this doc.
 - [ ] Write at least one table-driven test (see §10). `make ci` runs
       coverage; an empty test suite gives false reassurance.
 - [ ] Ensure `~/.local/bin` is on `$PATH` if you want `make install-local`
-- [ ] `make tools` to install dev tools (goimports, golangci-lint@v1.64.8, gosec)
+- [ ] `make tools` to install dev tools (goimports, golangci-lint v2, gosec, govulncheck)
 - [ ] `git add . && git commit -m "initial commit"` — needed so
       `git describe` produces something other than the `"dev"` fallback
       for subsequent builds.
@@ -1491,8 +1550,9 @@ Work through in order. Each step has a template earlier in this doc.
   AWS SM, plain env). Pick per-project; don't put secrets in config
   files regardless.
 - **Frontend / UI.** Out of scope.
-- **SQL migrations.** No preferred tool yet (golang-migrate vs sqlc vs
-  atlas). Pick per-project, document in the project's README.
+- **Query generation.** No standard for sqlc or an ORM yet. Hand-written
+  SQL with `database/sql` or pgx is the default. (Migrations are
+  covered: see §7.3.)
 - **Dockerfile.** Write one when you need it; no canonical template
   worth enforcing.
 - **Project-scaffolding script.** Copy-paste from this doc is the
