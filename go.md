@@ -672,7 +672,11 @@ func (h *Handler) GetFoo(w http.ResponseWriter, _ *http.Request) {
 ```
 
 **Middleware order matters.** Canonical chain:
-`chi.RequestID → chi.RealIP → Logger → Recoverer → Timeout → routes`.
+`chi.RequestID → Logger → Recoverer → Timeout → routes`.
+
+Leave `chi.RealIP` out unless the server sits behind a proxy you control. It
+trusts `X-Forwarded-For` and similar headers from any client, so the address
+it reports can be forged (staticcheck flags it as deprecated for this reason).
 
 `Recoverer` must go **before** `Timeout`. If a panic happens inside a
 timed-out handler and `Recoverer` comes after, the panic isn't caught
