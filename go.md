@@ -1267,6 +1267,9 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
+    env:
+      # The secrets context is not available in a step `if`, so expose the token as env.
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -1278,7 +1281,7 @@ jobs:
       # Codecov upload is optional; requires CODECOV_TOKEN secret for
       # private repos. Skipped when no token is set.
       - name: Upload coverage to Codecov
-        if: ${{ secrets.CODECOV_TOKEN != '' }}
+        if: env.CODECOV_TOKEN != ''
         uses: codecov/codecov-action@v7
         with:
           files: ./coverage.out
